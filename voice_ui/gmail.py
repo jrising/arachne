@@ -1,9 +1,9 @@
 import email
 import html
-import imaplib
+import imaplib, hashlib
 import os
 import re, time
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from email.header import decode_header
 from email.message import EmailMessage
 from email.utils import getaddresses, parsedate_to_datetime
@@ -506,20 +506,83 @@ def _playback_connection():
     return connection
 
 
+def _daily_reread_winner(gmail_message_id, day):
+    """
+    Stable 10% daily lottery. The same email has the same result all day,
+    but gets a new independent-ish chance on subsequent days.
+    """
+    digest = hashlib.sha256(
+        f"{HOST.lower()}:{USER.lower()}:{gmail_message_id}:{day.isoformat()}"
+        .encode("utf-8")
+    ).digest()
+
+    # 1 in 10 probability, stable for this message/day.
+    return int.from_bytes(digest[:8], "big") % 10 == 0
+
+
 def covered_message_ids():
+    """
+    Return messages which should remain hidden from the inbox queue.
+
+    A message read today or yesterday remains hidden. Starting two calendar
+    days later, it has a stable 10% chance each day to be released back into
+    the queue. Released entries are deleted, keeping the database bounded.
+    """
+    today = datetime.now(timezone.utc).date()
+    yesterday = today - timedelta(days=1)
+
     with closing(_playback_connection()) as connection:
         rows = connection.execute(
             """
-            SELECT gmail_message_id
+            SELECT gmail_message_id, covered_at
             FROM covered_messages
             WHERE host = ? AND account = ?
             """,
             (HOST.lower(), USER.lower()),
-        )
-        return {row[0] for row in rows}
+        ).fetchall()
 
+        still_covered = set()
+        released = []
 
-def record_read_attempt(message_ids):
+        for gmail_message_id, covered_at in rows:
+            try:
+                read_day = datetime.fromisoformat(
+                    covered_at.replace("Z", "+00:00")
+                ).date()
+            except (AttributeError, ValueError):
+                # Preserve malformed/legacy records rather than unexpectedly
+                # replaying them.
+                still_covered.add(gmail_message_id)
+                continue
+
+            # Never replay an email on the day it was read or the following day.
+            if read_day >= yesterday:
+                still_covered.add(gmail_message_id)
+                continue
+
+            if _daily_reread_winner(gmail_message_id, today):
+                released.append(gmail_message_id)
+            else:
+                still_covered.add(gmail_message_id)
+
+        # A released message becomes eligible for playback. Once it is played
+        # again, record_read_attempt() inserts it anew with a fresh timestamp.
+        if released:
+            with connection:
+                connection.executemany(
+                    """
+                    DELETE FROM covered_messages
+                    WHERE host = ? AND account = ? AND gmail_message_id = ?
+                    """,
+                    [
+                        (HOST.lower(), USER.lower(), gmail_message_id)
+                        for gmail_message_id in released
+                    ],
+                )
+
+        return still_covered
+
+def _record_covered(message_ids):
     if (
         not isinstance(message_ids, list)
         or not message_ids
@@ -536,12 +599,49 @@ def record_read_attempt(message_ids):
         with connection:
             connection.executemany(
                 """
-                INSERT OR IGNORE INTO covered_messages
-                    (host, account, gmail_message_id)
-                VALUES (?, ?, ?)
+                INSERT INTO covered_messages
+                    (host, account, gmail_message_id, covered_at)
+                VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(host, account, gmail_message_id)
+                DO UPDATE SET covered_at = excluded.covered_at
                 """,
                 [
-                    (HOST.lower(), USER.lower(), value)
-                    for value in set(message_ids)
+                    (HOST.lower(), USER.lower(), message_id)
+                    for message_id in set(message_ids)
                 ],
             )
+
+
+def record_read_attempt(message_ids):
+    """Locally suppress header-announced mail; preserve Gmail unread state."""
+    _record_covered(message_ids)
+
+def record_playback(message_ids):
+    """
+    Record actual body playback and mark precisely those messages as read
+    in Gmail. Call this when browser speech starts, not when it ends.
+    """
+    _record_covered(message_ids)
+
+    client = connect()
+    try:
+        for gmail_message_id in set(message_ids):
+            status, data = client.uid(
+                "search", None, "X-GM-MSGID", gmail_message_id
+            )
+            if status != "OK":
+                raise RuntimeError(
+                    f"Could not find Gmail message {gmail_message_id!r}"
+                )
+
+            if data and data[0]:
+                uid_set = b",".join(data[0].split()).decode("ascii")
+                status, response = client.uid(
+                    "store", uid_set, "+FLAGS.SILENT", r"(\Seen)"
+                )
+                if status != "OK":
+                    raise RuntimeError(
+                        f"Could not mark Gmail message read: {response!r}"
+                    )
+    finally:
+        client.logout()

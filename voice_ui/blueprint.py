@@ -734,11 +734,11 @@ with a complete sentence.
             },
         )
 
-    @bp.post("/mail/playback-complete")
+    @bp.post("/mail/playback-started")
     @require_mail_access
-    def mail_playback_complete():
+    def mail_playback_started():
         data = request.get_json(silent=True)
-        
+
         if not isinstance(data, dict):
             return jsonify({"error": "Expected a JSON object"}), 400
 
@@ -748,9 +748,8 @@ with a complete sentence.
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
         except Exception:
-            return jsonify({
-                "error": "Could not save playback history."
-            }), 500
+            logger.exception("Could not mark body playback as read")
+            return jsonify({"error": "Could not mark message as read."}), 500
 
     @bp.post("/mail/<thread_id>/read-attempt")
     @require_mail_access

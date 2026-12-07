@@ -160,7 +160,7 @@ async function loadMailQueue() {
     mailPrefetch.prefetch(state.mailQueue);
 }
 
-async function playNextMail({ markCurrent = true } = {}) {
+async function playNextMail() {
     stopMailPlayback();
 
     const controller = new AbortController();
@@ -173,22 +173,6 @@ async function playNextMail({ markCurrent = true } = {}) {
     let speaker = null;
 
     try {
-        if (state.mailCurrent && markCurrent) {
-            const readResponse = await fetch(
-                mailUrl(
-                    window.VOICE_ENDPOINTS.mailRead,
-                    state.mailCurrent.thread_id
-                ),
-                { method: "POST", signal }
-            );
-
-	    if (!ownsMailPlayback(controller, epoch)) return;
-
-            if (!readResponse.ok) {
-                throw new Error("Could not mark the conversation as read.");
-            }
-        }
-
         if (!ownsMailPlayback(controller, epoch)) return;
 
 	// Claim synchronously, before awaiting metadata. Thus another Play-next
@@ -234,16 +218,34 @@ async function playNextMail({ markCurrent = true } = {}) {
 	    partial: true
 	});
 	
-	speaker = createMailSpeaker(controller, epoch);
+	const messageIds = state.mailCurrent.messages.map(
+	    message => message.gmail_message_id
+	);
 
-	// Deliberately do not await: playback should not wait on SQLite/Gmail.
-	fetch(
-	    mailUrl(window.VOICE_ENDPOINTS.mailReadAttempt, summary.thread_id),
-	    { method: "POST" }
-	).catch(error => console.warn("Could not record read attempt:", error));
+	const latestMessageId = latest.gmail_message_id;
+
+	speaker = createMailSpeaker(controller, epoch, {
+	    onHeaderStart() {
+		// Header is genuinely being spoken; do not alter Gmail unread state.
+		fetch(
+		    mailUrl(window.VOICE_ENDPOINTS.mailReadAttempt, summary.thread_id),
+		    { method: "POST", keepalive: true }
+		).catch(error => console.warn("Could not record read attempt:", error));
+	    },
+
+	    onBodyStart() {
+		// The speech engine has started the body, so locally cover it and mark
+		// the specific body message read in Gmail.
+		fetch(window.VOICE_ENDPOINTS.mailPlaybackStarted, {
+		    method: "POST",
+		    headers: { "Content-Type": "application/json" },
+		    keepalive: true,
+		    body: JSON.stringify({ message_ids: [latestMessageId] }),
+		}).catch(error => console.warn("Could not record body playback:", error));
+	    },
+	});
 	
-	speaker.write(header + " ");
-
+	speaker.writeHeader(header);
 	setStatus("Preparing spoken email…");
 	
 	const body = mailPrefetch.body(summary.thread_id);
@@ -313,7 +315,7 @@ async function archiveCurrentMail() {
   stopMailPlayback();
 
   if (!state.mailCurrent) {
-    await playNextMail({ markCurrent: false });
+    await playNextMail();
     return;
   }
 
@@ -338,7 +340,7 @@ async function archiveCurrentMail() {
   mailPrefetch.prefetch(state.mailQueue);
 
   speakText("Archived.");
-  await playNextMail({ markCurrent: false });
+  await playNextMail();
 }
 
 async function saveMailDraft(text) {
@@ -424,13 +426,19 @@ function stopMailPlayback() {
   }
 }
 
-function createMailSpeaker(controller, epoch) {
-  const signal = controller.signal;
-  const synth = window.speechSynthesis;
-  const queue = [];
-  let buffer = "";
-  let speaking = false;
-  let finished = false;
+function createMailSpeaker(controller, epoch, {
+  onHeaderStart = () => {},
+  onBodyStart = () => {},
+} = {}) {
+    const signal = controller.signal;
+    const synth = window.speechSynthesis;
+    const queue = [];
+    let buffer = "";
+    let speaking = false;
+    let finished = false;
+
+    let headerStarted = false;
+    let bodyStarted = false;
 
   let resolveDone;
   const done = new Promise(resolve => {
@@ -460,7 +468,8 @@ function createMailSpeaker(controller, epoch) {
       return;
     }
 
-    const utterance = new SpeechSynthesisUtterance(queue.shift());
+      const next = queue.shift();
+      const utterance = new SpeechSynthesisUtterance(next.text);
     utterance.voice = selectedSpeechVoice();
     utterance.rate = Number(el.speechRate.value);
     utterance.pitch = Number(el.speechPitch.value);
@@ -478,11 +487,21 @@ function createMailSpeaker(controller, epoch) {
       pump();
     };
 
-    utterance.onstart = () => {
-      if (ownsMailPlayback(controller, epoch)) {
-        setStatus("Reading mail.");
-      }
-    };
+      utterance.onstart = () => {
+	  if (!ownsMailPlayback(controller, epoch)) return;
+	  
+	  if (next.kind === "header" && !headerStarted) {
+	      headerStarted = true;
+	      onHeaderStart();
+	  }
+
+	  if (next.kind === "body" && !bodyStarted) {
+	      bodyStarted = true;
+	      onBodyStart();
+	  }
+	  
+	  setStatus("Reading mail.");
+      };
 
     utterance.onend = advance;
 
@@ -505,10 +524,10 @@ function createMailSpeaker(controller, epoch) {
     }, 50);
   }
 
-  function emit(text) {
-    const cleaned = speechSafeText(text);
-    if (cleaned) queue.push(cleaned);
-  }
+    function emit(text, kind = "body") {
+	const cleaned = speechSafeText(text);
+	if (cleaned) queue.push({ text: cleaned, kind });
+    }
 
   function drain(flush = false) {
     while (buffer.length) {
@@ -535,6 +554,12 @@ function createMailSpeaker(controller, epoch) {
 
   return {
     done,
+
+      writeHeader(text) {
+	  if (!ownsMailPlayback(controller, epoch)) return;
+	  emit(text, "header");
+	  pump();
+      },
 
     write(text) {
       if (!ownsMailPlayback(controller, epoch)) return;
