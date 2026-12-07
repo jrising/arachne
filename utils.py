@@ -1,7 +1,8 @@
 import os
 from datetime import datetime
 import tiktoken
-from whoosh.index import open_dir
+from whoosh.index import create_in, open_dir
+from whoosh import fields
 from whoosh import qparser
 
 def get_default_system_message():
@@ -74,9 +75,16 @@ def send_batch_file(client, filepath, metadata={}):
 def check_batch_results(client, id):
     content = client.files.content(id)
 
+def load_whoosh():
+    try:
+        return open_dir("database/whoosh")
+    except:
+        schema = fields.Schema(path=fields.ID(stored=True), line=fields.TEXT(stored=True), content=fields.TEXT)
+        return create_in("database/whoosh", schema)
+    
 def get_logs_raw(query=None):
     if query:
-        ix = open_dir("database/whoosh")
+        ix = load_whoosh()
         with ix.searcher() as searcher:
             og = qparser.OrGroup.factory(0.9)
             qp = qparser.QueryParser("content", ix.schema, group=og)
@@ -99,3 +107,4 @@ def get_logs_raw(query=None):
             lines = fp.readlines()[1:][-10:]
 
         return [dict(path='running.log', line=line.decode(), content=line) for line in lines]
+

@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 from whoosh.index import create_in, open_dir
 from whoosh.fields import *
 from chatwrap import chatlog
+import utils
 import memory
 from memory import integration_long_term, default
 
@@ -17,11 +18,7 @@ client = OpenAI(api_key=os.getenv('OPENAI_API_KEY'))
 attempts = 3
 user_id = "jar"
 
-try:
-    ix = open_dir("database/whoosh")
-except:
-    schema = Schema(path=ID(stored=True), line=TEXT(stored=True), content=TEXT)
-    ix = create_in("database/whoosh", schema)
+ix = utils.load_whoosh()
 
 def valid_synopsis(content, synopsis):
     if len(synopsis) > len(content) / 2 and len(synopsis) > 1000:

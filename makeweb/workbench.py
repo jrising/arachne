@@ -669,6 +669,9 @@ class Workbench:
             for command in document["commands"]:
                 await self._apply(command, ledger, report)
         except Exception as exc:
+            print("FAILED")
+            print(command)
+            print(exc)
             report["errors"].append(
                 f"Command application stopped: {str(exc)[:2_000]}"
             )

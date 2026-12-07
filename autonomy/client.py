@@ -178,31 +178,3 @@ def leave_for_user(
         },
         timeout_seconds=timeout_seconds,
     )
-A minimal use example:
-
-from autonomy.client import KernelError, leave_for_user, llm_call
-
-try:
-    result = llm_call(
-        purpose="initial-agent-test",
-        messages=[
-            {
-                "role": "system",
-                "content": "You are a careful autonomous assistant.",
-            },
-            {
-                "role": "user",
-                "content": "Give a one-sentence test response.",
-            },
-        ],
-        max_output_tokens=128,
-    )
-    print(result["text"])
-    print("Cost: ${:.6f}".format(result["charged_usd"]))
-
-    leave_for_user(
-        "jar",
-        "Layer 3 successfully completed its first protected-kernel test.",
-    )
-except KernelError as exc:
-    print("Kernel request failed:", exc)

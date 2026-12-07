@@ -97,82 +97,251 @@ That's what I've got so far. I want this to be positive for you.
 
 === And here is where the project is now:
 
-# Arachne Layer 1: Current State and Next Steps
+## Layer 1: implemented and working
 
-## What is now in place
+### Accounts and filesystem
 
-You have an initial working protected foundation for autonomous Arachne operations on Ubuntu.
+- `arachne`: unprivileged Layer 3 Unix account.
+- `arachne-kernel`: separate Layer 1 gateway account.
+- Layer 3 external-drive location:
 
-### Identities and trust boundaries
+  ```text
+  /media/jrising/common/arachne/layer3/
+  ```
 
-- **`arachne`**: unprivileged Layer 3 agent account.
-  - Owns and writes its designated workspace only.
-  - Has no `sudo`, Docker, LXD, or other privileged-group access.
-  - Cannot read LLM API credentials or protected kernel state.
+- Intended Layer 3 mutable home:
 
-- **`arachne-kernel`**: separate service account for the LLM gateway.
-  - Holds the Gemini API key through a protected root-managed environment file.
-  - Owns the live budget ledger and audit state.
-  - Runs the LLM gateway, while Layer 1 code/config remains root-owned.
+  ```text
+  /media/jrising/common/arachne/layer3/home/
+  ```
 
-### Resource controls
+- `state/` and any future Layer-3 mutable configuration belong under that home, **outside the Git repository**.
+- Code—including `main.py` and `autonomy/client.py`—belongs in the autonomous Git worktree.
+- Layer 3 may create other Git worktrees under its home as needed.
 
-- The Layer 3 agent is run as `arachne-agent.service`, under systemd.
-- Its intended hard limits are:
-  - `CPUQuota=400%` — up to four logical CPUs’ worth of compute;
-  - `MemoryMax=8G`, with `MemoryHigh=7G`;
-  - `TasksMax=512`;
-  - a designated external-drive workspace under `/media/jrising/common/arachne/layer3/`.
-- The agent service requires its external-drive workspace mount, preventing accidental startup into a local fallback directory.
-- The shared-drive path required parent-directory traversal permissions so the `arachne` user can access its otherwise-private `0700` workspace.
+### systemd sandbox
 
-### Protected Gemini gateway
+`arachne-agent.service` exists with intended limits:
 
-`/opt/arachne-foundation/kernel.py` now provides a working local LLM gateway over:
+- `CPUQuota=400%`
+- `MemoryHigh=7G`
+- `MemoryMax=8G`
+- `TasksMax=512`
+- `NoNewPrivileges=yes`
+- restricted writable path(s) under the external Layer 3 area.
+
+The host may be on an older Ubuntu/Python installation (Python 3.8). cgroup-v2 status still needs eventual verification.
+
+### Protected kernel
+
+Root-owned code:
+
+```text
+/opt/arachne-foundation/kernel.py
+```
+
+Protected runtime state:
+
+```text
+/var/lib/arachne-kernel/
+```
+
+Unix socket:
 
 ```text
 /run/arachne-kernel/llm.sock
 ```
 
-It currently:
+The kernel is socket-activated by `arachne-kernel.socket`, runs as `arachne-kernel`, and authenticates callers with `SO_PEERCRED`; it permits only the `arachne` UID.
 
-- accepts only local clients authenticated as Unix user `arachne` through `SO_PEERCRED`;
-- always routes calls to `gemini-3.6-flash`;
-- uses the configured prices:
-  - $1.50 / million input tokens;
-  - $7.50 / million output tokens;
-- performs a Gemini token-count call before generating content;
-- reserves worst-case cost before a generation call;
-- tracks a UTC-monthly $20 budget in protected SQLite state;
-- retains conservative reservations when an upstream call’s ultimate billing is uncertain;
+Current LLM behavior:
+
+- always routes to `gemini-3.6-flash`;
+- Gemini REST API version: `v1beta`;
+- pricing:
+  - $1.50 / million input tokens
+  - $7.50 / million output tokens
+- calls `countTokens` before generation;
+- reserves the maximum possible call cost in SQLite;
+- enforces a UTC-monthly $20 budget;
+- conservatively retains a reservation if actual usage/outcome is uncertain;
 - records hash-chained audit events;
-- returns a constrained JSON response to Layer 3;
-- fails closed if core kernel accounting/auditing cannot proceed.
+- fails closed if essential accounting/auditing fails.
 
-The implementation was adjusted for the host’s Python 3.8 compatibility, including replacement of modern annotations and `asyncio.to_thread()`.
+The kernel was adapted for Python 3.8:
+- use `typing.Tuple` / `typing.Optional`, not `tuple[...]` or `int | None`;
+- use a `run_in_executor` helper, not `asyncio.to_thread()`.
 
-## Future Layer 1 steps (not to be pursued until we have a full system)
+### User-facing memory notices
 
-1. **Verify actual cgroup enforcement** with intentional bounded CPU and memory stress tests.
-2. **Enforce the 500 GB allocation mechanically.** A designated directory is not enough: use a dedicated partition, LVM volume, or verified project quota.
-3. **Back up protected state**—especially `/var/lib/arachne-kernel/`—and periodically archive/sign audit logs to the external drive.
-4. **Test failure modes:** disconnected external disk, exhausted storage, blocked network, invalid API key, Gemini timeout, full monthly budget, malformed socket requests, and kernel restart during an in-flight call.
-5. **Version and deploy Layer 1 carefully.** Keep a known-good, root-owned release and a documented rollback procedure.
+A protected `user_notice` kernel operation has been added.
 
-## Next implementation steps
+Layer 3 sends the kernel:
 
-1. Create a small Layer 3 Python client library for the Unix socket.
-2. Establish the minimal `main.py` agent loop and workspace/repository layout.
-3. Add a Layer 2 supervisory service with independent review, safe mode, recovery generations, and repair authority.
-4. Version Layer 3 code, prompts, configuration, task state, and mutable memory as reconstructible generations.
-5. Implement Git worktree/branch-based PR workflows: Layer 3 can propose changes but cannot merge protected branches.
-6. Add a workflow for public blog posts.
-7. Integrate your existing memory system and LLM abstraction incrementally, treating both as untrusted Layer 3 assets.
+```json
+{
+  "operation": "user_notice",
+  "request_id": "UUID",
+  "username": "jar",
+  "text": "Message for the user"
+}
+```
 
-The foundation is now sufficient to begin controlled Layer 3 development without giving it direct credentials, root access, unrestricted filesystem authority, or the ability to exceed its intended LLM budget.
+The kernel validates, audits a digest rather than raw notice content, HMAC-signs, and sends an HTTPS POST to:
 
-Since the autonomous system and the version that I use are on
-different servers, I would like the "for-user" memory entries to be
-recorded by sending them to an online point,
-http://arachne.existencia.org/ai2user, which would take a username
-(jar, austin, johanna) and the memory text.
+```text
+https://arachne.existencia.org/ai2user
+```
+
+The Flask endpoint:
+
+- validates the HMAC signature;
+- validates allowed users: `jar`, `austin`, `johanna`;
+- applies request size limits;
+- stores a `MemoryRecord` with `MemoryKind.ai4user`;
+- uses source `autonomous_arachne`;
+- should enforce durable idempotency using `notice_id`.
+
+The Flask blueprint registration ordering issue was fixed: routes/decorators are defined before calling `app.register_blueprint(ai2user_bp)`.
+
+---
+
+## GitHub / repository approach
+
+James created:
+
+- Gmail account: `arachnerising@gmail.com`
+- GitHub account: `aiarache`
+
+The intended model is:
+
+- `aiarache` owns a fork of the principal Arachne codebase;
+- Layer 3 can freely commit, create branches, issues, and PRs in that fork;
+- Layer 3 has no upstream write permissions, so it cannot merge into James’s repositories;
+- PRs from the fork are the normal mechanism for proposing improvements.
+
+For public Git submodules, use HTTPS URLs, not SSH URLs. A public submodule failed because its URL was:
+
+```text
+git@github.com:jrising/chatwrap.git
+```
+
+This requires SSH authentication even though the repository is public. Change `.gitmodules` to:
+
+```text
+https://github.com/jrising/chatwrap.git
+```
+
+Then run:
+
+```bash
+git submodule sync --recursive
+git submodule update --init --recursive
+```
+
+as the `arachne` account.
+
+---
+
+## Initial Layer 3 scope
+
+The initial autonomous process should be modest and bounded:
+
+- `main.py` lives in the autonomous repository.
+- It runs one cycle and exits; a systemd timer can invoke it periodically later.
+- It creates only the state it actually needs:
+
+  ```text
+  <arachne-home>/state/tasks.jsonl
+  <arachne-home>/state/completed.jsonl
+  ```
+
+- If those files/directories do not exist, it creates them.
+- Do not yet create blog directories, config directories, artifact stores, or extra abstractions unless `main.py` uses them.
+
+The initial recurring task is:
+
+> Systematically explore the existing codebase—especially the Flask app, aiiter, memory system, tests, deployment, and documentation—so Arachne can understand, use, and eventually improve it.
+
+Initial behavior should favor:
+- repository inventory;
+- careful architectural understanding;
+- durable task/completion records;
+- small, reviewable future improvements;
+- no premature broad refactors.
+
+---
+
+## Existing agent-side client library
+
+Planned repository path:
+
+```text
+autonomy/client.py
+```
+
+It provides:
+
+```python
+llm_call(messages, purpose, max_output_tokens)
+leave_for_user(username, text)
+```
+
+It communicates only with the Unix socket and contains **no** Gemini key, HMAC key, or other provider credential.
+
+---
+
+## Next steps
+
+1. Finish cloning/checking out the autonomous fork and initialize public submodules through HTTPS.
+2. Add `autonomy/__init__.py` and `autonomy/client.py` to the autonomous repository.
+3. Add the initial bounded `main.py`:
+   - create `state/tasks.jsonl` and `state/completed.jsonl` if absent;
+   - seed the recurring codebase-exploration task;
+   - inventory the repository safely;
+   - call the protected kernel for a concise exploration report;
+   - append a completed-task record;
+   - requeue the recurring task.
+4. Run `main.py` manually as `arachne` and inspect the resulting JSONL state.
+5. Only after manual validation, create a conservative systemd timer (e.g. one cycle every 30–60 minutes).
+6. Add GitHub credentials with minimal scope only when Layer 3 is ready to push to its own fork. Longer-term, consider kernel-mediated GitHub and email operations rather than exposing raw credentials to mutable Layer 3 code.
+7. Build Layer 2 only after Layer 3 produces meaningful artifacts—task records, code diffs, PR proposals, notices, and blog drafts—that can be audited and repaired.
+8. Later Layer 1 work: test actual cgroup enforcement, mechanically enforce the 500 GB storage cap, test failures, back up protected kernel state, and establish a root-owned rollback/release process.
+
+---
+
+From James:
+
+Let's also add the following initial tasks, which should also recur
+(do should the task say "then add this task back?").
+
+ - Plan a new project to improve yourself, pursuing excellence,
+understanding, and fulfillment.
+ - Plan a new project to support James's family, your community,
+ and/or global welfare.
+ - Build unit tests in both the flask app and the autonomous system,
+ so that all components of the system can be tested when changes are made.
+
+And here are additional tasks to include in the initial list (but they
+shouldn't be hard-coded, since they're just feature improvements):
+
+ - Improve the flask model selection process, which currently does not
+ do a good job of realizing when it needs to have a more advanced
+ model.
+ - Improve the flask tool system so that it can find relevant existing
+ materials across the file system, planet content, and personal wikis.
+ - Improve the flask planning process, so that it more frequently will
+ kick of a multi-step collect, build, verify process.
+ - Provide a way for tasks to be summarized in the flask system, and
+ new tasks to be added/prioritized within the flask system. This will
+ require a call-back to the autonomous server, since it is different
+ from teh typical interface servers.
+ - Improve the flask system so that people need to log in, but when
+ they log in, memories are associated with them.
+ - Create a system so that the flask chat logs and data files can be
+ moved out of the git repo, but still can be synced across the
+ multiple servers.
+ - Extend kernel.py llm_call so that both a fast/cheap
+ (gemini-3.6-flash) model can be selected and a smart (gpt-5.6-terra)
+ can be. Perhaps in this also integrate a cleaner version of chatwrap
+ adapter and model selection code into llm_call.

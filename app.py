@@ -1,6 +1,6 @@
 from flask import Flask, render_template, request, Response, jsonify, abort, Blueprint, current_app
 
-import os, pickle, subprocess, time, random, glob, json, base64
+import os, pickle, subprocess, time, random, glob, json, base64, logging
 import hashlib, hmac
 from pathlib import Path
 import regex as re
@@ -27,6 +27,7 @@ app = Flask(__name__)
 app.register_blueprint(
     create_voice_blueprint(system_message=utils.get_default_system_message()))
 app.register_blueprint(ai2user_bp)
+app.logger.setLevel(logging.INFO)
 
 load_dotenv()
 client = OpenAI(api_key=os.getenv('OPENAI_API_KEY'))
@@ -46,7 +47,6 @@ app.config.update(
     SESSION_COOKIE_SAMESITE="Lax",
     PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
 )
-
 
 @app.route('/', methods=['GET', 'POST'])
 def index():

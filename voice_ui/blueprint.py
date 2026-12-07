@@ -3,7 +3,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime
 
-from flask import Blueprint, Response, jsonify, render_template, request, stream_with_context
+from flask import Blueprint, Response, jsonify, render_template, request, stream_with_context, current_app
 from openai import OpenAI
 from dotenv import load_dotenv
 import secrets
@@ -28,6 +28,7 @@ import hashlib
 from pathlib import Path
 from flask import send_from_directory
 
+from makeweb.adapters import make_providers
 from makeweb.workbench import Workbench, Policy, parse_document
 
 load_dotenv()
@@ -119,7 +120,11 @@ WEB_AUTHORING_TOOL = {
     "type": "function",
     "name": "build_web_project",
     "description": """
-Apply one complete MakeWeb authoring document.
+Build or revise one static web project and run its browser checks.
+
+Call this tool whenever asked to create, edit, or improve a webpage. Image
+generation IS supported through the YAML commands list; it is not a separate
+tool and does not require another function call.
 
 The yaml_document value MUST be YAML only, with this exact top-level shape:
 version: 1
@@ -147,6 +152,51 @@ check:
   visual_expectations: |
     Describe the required visible result.
 
+Allowed command operations:
+
+1. Write a UTF-8 text file:
+- op: write
+  path: index.html
+  content: |
+    <!doctype html>...
+
+2. Delete one file:
+- op: delete
+  path: obsolete.css
+
+3. Generate an image and save it into the project:
+- op: generate_image
+  path: assets/hero.png
+  prompt: |
+    A detailed image-generation prompt here.
+  width: 1536
+  height: 1024
+
+generate_image is available in this tool. It must always include path, prompt,
+width, and height. The path must end in .png and be a project-relative,
+non-hidden path such as assets/hero.png. Width and height must be integers
+from 1 to 4096. After generating an image, reference it in HTML/CSS using its
+project-relative URL, for example src="assets/hero.png".
+
+Example complete image use:
+version: 1
+commands:
+  - op: generate_image
+    path: assets/hero.png
+    prompt: "Warm editorial illustration of a forested mountain landscape at sunrise"
+    width: 1536
+    height: 1024
+  - op: write
+    path: index.html
+    content: |
+      <!doctype html>
+      <html lang="en">
+        <body><img src="assets/hero.png" alt="Sunrise over mountains"></body>
+      </html>
+check:
+  page: index.html
+  visual_expectations: "The generated landscape image is visible."
+
 Supported checks only:
 - assert_visible: selector
 - click: selector
@@ -156,11 +206,9 @@ Supported checks only:
 - scroll: x, y
 
 Do not invent actions such as assert_value, assert_exists, wait, or screenshot.
-
-Allowed command operations are ONLY write, delete, and generate_image.
 Do not use project, pages, elements, title, component, or action keys.
-For a new webpage, write index.html. The document must contain no Markdown
-fences and no prose outside YAML.
+For a new webpage, write index.html. Do not use Markdown fences or prose
+outside the YAML document.
 """.strip(),
     "parameters": {
         "type": "object",
@@ -177,6 +225,8 @@ fences and no prose outside YAML.
         "additionalProperties": False,
     },
 }
+
+AUTHORING_PROVIDERS = make_providers()
 
 def get_profile(profile_id):
     try:
@@ -738,6 +788,8 @@ with a complete sentence.
     def austin_web_run():
         data = request.get_json(silent=True) or {}
 
+        print(data)
+        
         if request.headers.get("X-Arachne-Authoring") != "1":
             return jsonify({"error": "Authoring requests must come from voice UI."}), 403
 
@@ -778,8 +830,19 @@ with a complete sentence.
                     max_iterations=10,
                     max_elapsed_seconds=900,
                     max_cost_usd=2.0,
+                    generation_reservation_usd=0.50,
+                    review_reservation_usd=0.10,
                 ),
+                providers=AUTHORING_PROVIDERS
             ).run(yaml_text))
+
+            current_app.logger.info(
+                "MakeWeb report: status=%s iteration=%s errors=%r warnings=%r",
+                report.get("status"),
+                report.get("iteration"),
+                report.get("errors"),
+                report.get("warnings"),
+            )
 
             behavior_passed = (
                 not report.get("errors")
@@ -835,6 +898,7 @@ with a complete sentence.
                 ),
             }
 
+            print(public)
             return jsonify(public)
 
         except Exception as exc:
