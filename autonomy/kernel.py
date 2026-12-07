@@ -296,7 +296,7 @@ def validate_and_convert(request: dict) -> Tuple[str, dict, int]:
         },
     }
     if system_parts:
-        payload["system_instruction"] = {
+        payload["systemInstruction"] = {
             "parts": [{"text": "\n\n".join(system_parts)}]
         }
 
@@ -440,8 +440,6 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
         # Actual prompt token count before any billable generation.
         count = await run_blocking(gemini_request, "countTokens", {
             "contents": payload["contents"],
-            **({"system_instruction": payload["system_instruction"]}
-               if "system_instruction" in payload else {}),
         })
         input_tokens = count.get("totalTokens")
         if not isinstance(input_tokens, int) or input_tokens < 0:
