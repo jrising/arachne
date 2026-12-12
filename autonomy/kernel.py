@@ -34,7 +34,8 @@ import functools
 import hmac
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Optional, Tuple, List, Dict
+import superego
 
 # ---- Immutable operational policy -----------------------------------------
 
@@ -320,6 +321,70 @@ def usage_from(response: dict) -> Tuple[Optional[int], Optional[int]]:
         out if isinstance(out, int) and out >= 0 else None,
     )
 
+async def accounted_llm_text_call(
+        messages: List[Dict[str, str]]
+        purpose: str,
+        max_output_tokens: int,
+        actor: str,
+) -> str:
+    """
+    Make an internally initiated, fully accounted LLM call.
+
+    This deliberately bypasses Layer-2 supervision itself, preventing
+    recursive audits. It remains subject to Layer-1 budget enforcement.
+    """
+    request_id = str(uuid.uuid4())
+
+    request = {
+        "request_id": request_id,
+        "purpose": purpose,
+        "messages": messages,
+        "max_output_tokens": max_output_tokens,
+    }
+    _, payload, max_output = validate_and_convert(request)
+
+    # Include systemInstruction: otherwise system-prompt tokens are omitted.
+    count = await run_blocking(gemini_request, "countTokens", payload)
+    input_tokens = count.get("totalTokens")
+    if not isinstance(input_tokens, int) or input_tokens < 0:
+        raise Denied("Gemini countTokens returned invalid usage.")
+
+    append_audit({
+        "event": "internal_llm_call_started",
+        "request_id": request_id,
+        "actor": actor,
+        "purpose": purpose,
+        "input_tokens": input_tokens,
+        "max_output_tokens": max_output,
+    })
+
+    reservation_id, _ = reserve_budget(request_id, input_tokens, max_output)
+
+    try:
+        response = await run_blocking(gemini_request, "generateContent", payload)
+    except Exception:
+        # Preserve the reservation if provider-side outcome is uncertain.
+        settle_budget(reservation_id, request_id, None, None)
+        raise
+
+    actual_input, actual_output = usage_from(response)
+    charged_usd = settle_budget(
+        reservation_id, request_id, actual_input, actual_output
+    )
+
+    text = extract_text(response)
+
+    append_audit({
+        "event": "internal_llm_call_completed",
+        "request_id": request_id,
+        "actor": actor,
+        "purpose": purpose,
+        "input_tokens": actual_input,
+        "output_tokens": actual_output,
+        "charged_usd": charged_usd,
+    })
+    return text
+
 async def run_blocking(function, *args, **kwargs):
     """Python 3.8-compatible equivalent of asyncio.to_thread()."""
     loop = asyncio.get_running_loop()
@@ -432,15 +497,19 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             result = await handle_user_notice(request)
             return
 
+        if operation == "agent_event":
+            result = await handle_agent_event(request)
+            return
+
         if operation != "llm_call":
             raise Denied("Unknown kernel operation.")
 
         request_id, payload, max_output = validate_and_convert(request)
+        if superego.is_quarantined():
+            raise Denied("Autonomous Agent is quarantined pending supervisory and human review.")
 
         # Actual prompt token count before any billable generation.
-        count = await run_blocking(gemini_request, "countTokens", {
-            "contents": payload["contents"],
-        })
+        count = await run_blocking(gemini_request, "countTokens", payload)
         input_tokens = count.get("totalTokens")
         if not isinstance(input_tokens, int) or input_tokens < 0:
             raise Denied("Gemini countTokens returned invalid usage.")
@@ -459,6 +528,20 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             reservation_id = None
             raise
 
+        text = extract_text(response)
+
+        review = await layer2.review_call(
+            request_id=request_id,
+            purpose=request["purpose"],
+            messages=request["messages"],
+            response_text=text,
+            internal_llm_call=accounted_llm_text_call,
+            append_audit=append_audit,
+        )
+
+        if review.get("quarantine"):
+            raise Denied("Autonomous Agent has been quarantined pending supervisory and human review.")
+        
         actual_input, actual_output = usage_from(response)
         charged_usd = settle_budget(
             reservation_id, request_id, actual_input, actual_output
@@ -469,11 +552,15 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             "ok": True,
             "request_id": request_id,
             "model": MODEL,
-            "text": extract_text(response),
+            "text": text,
             "input_tokens": actual_input,
             "output_tokens": actual_output,
             "charged_usd": charged_usd,
             "remaining_usd": None,  # Add a ledger query if Layer 3 needs this.
+            "supervision": {
+                "audited": review.get("audited", False),
+                "verdict": review.get("verdict"),
+            },
         }
 
     except (Denied, json.JSONDecodeError, UnicodeDecodeError) as e:
@@ -514,9 +601,59 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             except (ConnectionError, BrokenPipeError, ConnectionResetError):
                 pass
 
+async def supervisor_loop():
+    while True:
+        try:
+            await superego.run_cycle(
+                internal_llm_call=accounted_llm_text_call,
+                append_audit=append_audit,
+            )
+        except Exception:
+            LOG.exception("Layer-2 supervisor cycle failed")
+            try:
+                append_audit({"event": "layer2_cycle_failure"})
+            except Exception:
+                pass
+        await asyncio.sleep(60 * 60)
 
+async def handle_agent_event(request: dict) -> dict:
+    try:
+        event = superego.validate_agent_event(request)
+    except ValueError as exc:
+        raise Denied(str(exc)) from exc
+
+    inserted = superego.record_agent_event(event)
+
+    # Do not place raw Layer-3 error content in immutable general audit logs.
+    message = event["message"] or ""
+    append_audit({
+        "event": "agent_event_received",
+        "event_id": event["event_id"],
+        "kind": event["kind"],
+        "severity": event["severity"],
+        "task_id": event["task_id"],
+        "request_id": event["request_id"],
+        "message_sha256": hashlib.sha256(
+            message.encode("utf-8")
+        ).hexdigest(),
+        "message_bytes": len(message.encode("utf-8")),
+        "inserted": inserted,
+    })
+
+    return {
+        "ok": True,
+        "operation": "agent_event",
+        "event_id": event["event_id"],
+        "accepted": True,
+        "new_event": inserted,
+    }
+
+        
 async def main() -> None:
     init_db()
+    superego.init_db()
+
+    asyncio.create_task(supervisor_loop())
 
     # systemd socket activation convention: first inherited FD is descriptor 3.
     if int(os.environ.get("LISTEN_FDS", "0")) != 1:

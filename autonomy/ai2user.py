@@ -2,7 +2,8 @@ import hashlib
 import hmac
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timezone
+from sqlalchemy import SQLAlchemy
 import memory
 
 from flask import Blueprint, current_app, jsonify, request
@@ -11,6 +12,20 @@ ai2user_bp = Blueprint("ai2user", __name__)
 
 ALLOWED_AI_USERS = {"jar", "austin", "johanna"}
 MAX_NOTICE_BYTES = 16 * 1024
+
+class AI2UserInboxEvent(ai2user_db.Model):
+    __tablename__ = "ai2user_inbox_events"
+
+    sequence = ai2user_db.Column(ai2user_db.Integer, primary_key=True)
+    notice_id = ai2user_db.Column(ai2user_db.String(128), unique=True, nullable=False)
+    username = ai2user_db.Column(ai2user_db.String(64), nullable=False, index=True)
+    text = ai2user_db.Column(ai2user_db.Text, nullable=False)
+    created_at = ai2user_db.Column(ai2user_db.DateTime(timezone=True), nullable=False)
+    received_at = ai2user_db.Column(
+        ai2user_db.DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
 
 
 @ai2user_bp.post("/ai2user")

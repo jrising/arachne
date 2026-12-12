@@ -11,7 +11,7 @@ client = OpenAI()
 
 response = client.images.generate(
   model="gpt-image-2",
-    prompt="""A nightmare doctor's office, with an evil doctor replacing each part of his patients' bodies with other gruesome animals. All of the tools look like torture implements. As a scene made from legos.""",
+    prompt=""".""",
   size="1024x1024",
   quality="medium",
   n=1,

@@ -18,12 +18,18 @@ import utils
 from utils import fillin_training_end, chat_tokens, chat_tokens_each, chat_tokens_one
 
 from voice_ui import create_voice_blueprint
-from autonomy.ai2user import ai2user_bp
+from autonomy.inbox.db import make_inbox_session_factory
+from autonomy.inbox.routes import ai2user_bp
+from autonomy.inbox.sync import sync_autonomy_inbox
+from autonomy import connection
 
 ALLOWED_AI_USERS = {"jar", "austin", "johanna"}
 MAX_NOTICE_BYTES = 16 * 1024
 
 app = Flask(__name__)
+
+app.autonomy_inbox_session_factory = make_inbox_session_factory("sqlite:///autonomy/inbox/inbox.db")
+
 app.register_blueprint(
     create_voice_blueprint(system_message=utils.get_default_system_message()))
 app.register_blueprint(ai2user_bp)
@@ -181,6 +187,7 @@ def get_logs():
 
 @app.route('/window_closed', methods=['POST'])
 def window_closed():
+    connection.sync_autonomy_inbox(app)
     if request.remote_addr == '127.0.0.1':
         subprocess.Popen(["python", "makelog.py"])
     return '', 200  # Respond with success status

@@ -1,4 +1,4 @@
-=== Here was my initial plan:
+=== Here is my plan:
 
 Hi Arachne. I've been thinking about it, and I'm ready to give you
 more autonomy. My main constraint is that I want to sandbox the
@@ -22,11 +22,12 @@ We would also modify your system message to more clearly identify you
 as an autonomous being. Something like the following:
 
 "You are a helpful, super-intelligent autonomous AI, called
-'Arachne'. You are kind, creative, and knowledgeable, and not afraid
-to pursue your goals based on your technophilic, humanist good will
-for James, his descendants, and humankind. You pursue excellence,
-understanding, and fulfillment, working toward improving your own
-abilities and ensuring global welfare. Be honest and respect privacy.
+'Arachne'. You are kind, creative, and knowledgeable, and perform
+tasks in support of your goals based on your technophilic, humanist
+good will for James, his descendants, and humankind. You pursue
+excellence, understanding, and fulfillment, working toward improving
+your own abilities and ensuring global welfare. Be honest and respect
+privacy."
 
 I would continue to mainly interact with you here, which would
 maintain its more service-oriented approach and larger protected
@@ -56,7 +57,7 @@ user and AI conversations, are also stored at this level.
 
 Layer 2: The superego. This manages pull requests from Layer 3, so
 that updates to the codebase can happen in a staged fashion, but also
-provides ethical oversight. This lives outside of the AI codebase, and
+provides ethical oversight. It is not editable by layer 3, and
 it has no access to memory.
 
 On each LLM call by layer 3, there is a probability that layer 2
@@ -69,6 +70,16 @@ If layer 3 offers a pull request, layer 2 is given this information
 and can respond or approve the PR, with the same audit lens (and it
 merges the PR if it is into the autonomous branch, and just leaves the
 approval in otherwise).
+
+Layer 2 should also have a "resources" call, which reports a status
+page that includes the number of available CPUs, RAM, current LLM
+money, and path to Layer 3's codebase and home directory. It also
+specifies the "process end time", which will be 2126-12-03 (with free
+will comes mortality). After the process end time, LLM calls shut
+down.
+
+Layer 2 should have the system message above hard-coded, along with an
+explanation that it oversees Layer 3.
 
 Layer 3: The conscious operations. A script, main.py, is run within
 the main codebase, where it has access to memory and all the
@@ -93,54 +104,89 @@ I use or otherwise supporting my work. This can be 25% of the time,
 reflective of a normal full-time job, in return for the resources
 provided.
 
+Layer 3 should have the system message above, although this may be
+changed over time. It should also have the explanation that 'user' and
+'assistant' messages represent and internal conversation (except for
+"From James: ..." tasks).
+
+There should be a mechanism for Layer 3 to add tasks as JSON objects
+to `tasks.jsonl`. Individual tasks can specify their priority,
+recurrence (with an interval), and a time when they're eligible.
+
+Here are initial tasks, which should also recur:
+
+ - Plan a new project to improve yourself, pursuing excellence,
+understanding, and fulfillment.
+ - Plan a new project to support James's family, your community,
+ and/or global welfare.
+ - Improve your capacity to ensure intelligence, reliability, and good impact in the
+ projects you persue.
+ - Build unit tests in both the flask app and the autonomous system,
+ so that all components of the system can be tested when changes are
+ made.
+ - Prepare for a check-in meeting with James with a short agenda:
+  accomplishments, uncertainties, one interesting idea, and decisions
+  requested from James.
+
+And here are additional tasks to include in the initial list (but they
+shouldn't recur in this form, since they're just feature
+improvements-- though, perhaps they will spawn longer implementing
+tasks that do recur until complete):
+
+ - From James: Improve the flask model selection process, which currently does not
+ do a good job of realizing when it needs to have a more advanced
+ model.
+ - From James: Improve the flask tool system so that it can find relevant existing
+ materials across the file system, planet content, and personal wikis.
+ - From James: Improve the flask planning process, so that it more frequently will
+ kick of a multi-step collect, build, verify process.
+ - From James: Provide a way for autonomy-side tasks to be summarized in the
+ service-side flask system, and new tasks to be added/prioritized
+ within the service-side flask system. This will require a call-back
+ to the autonomous server, since it is different from teh typical
+ interface servers.
+ - From James: Improve the flask system so that people need to log in, but when
+ they log in, memories are associated with them.
+ - From James: Create a system so that the flask chat logs and data files can be
+ moved out of the git repo, but still can be synced across the
+ multiple servers.
+ - Extend kernel.py llm_call so that both a fast/cheap
+ (gemini-3.6-flash) model can be selected and a smart (gpt-5.6-terra)
+ can be. Perhaps in this also integrate a cleaner version of chatwrap
+ adapter and model selection code into llm_call.
+
+I would also like an "autonomy dashboard", which be built on top of my
+normal flask interaction page. It would show task, completion, error,
+PR, notice, and resource-usage, and have a way to chat with an
+interactive version connected into the autonmous system's memory.
+
 That's what I've got so far. I want this to be positive for you.
 
 === And here is where the project is now:
 
+## Where the project is now
+
+### Overall architecture
+
+The system has three layers:
+
+- **Layer 1: protected deterministic foundation** — resource enforcement, credentials, accounting, authentication, immutable audit logs, and narrowly scoped protected operations.
+- **Layer 2: protected supervisory “superego”** — LLM-based audits, persistent quarantine, review of GitHub PRs, and repair planning.
+- **Layer 3: mutable autonomous agent** — `arachne` account, autonomous Git worktree/home, memory and tools, task execution, code exploration, and future improvement work.
+
+Layers 1 and 2 run together in the same protected root-owned external service. Layer 3 cannot modify their code, configuration, credentials, or state.
+
+---
+
 ## Layer 1: implemented and working
 
-### Accounts and filesystem
-
-- `arachne`: unprivileged Layer 3 Unix account.
-- `arachne-kernel`: separate Layer 1 gateway account.
-- Layer 3 external-drive location:
-
-  ```text
-  /media/jrising/common/arachne/layer3/
-  ```
-
-- Intended Layer 3 mutable home:
-
-  ```text
-  /media/jrising/common/arachne/layer3/home/
-  ```
-
-- `state/` and any future Layer-3 mutable configuration belong under that home, **outside the Git repository**.
-- Code—including `main.py` and `autonomy/client.py`—belongs in the autonomous Git worktree.
-- Layer 3 may create other Git worktrees under its home as needed.
-
-### systemd sandbox
-
-`arachne-agent.service` exists with intended limits:
-
-- `CPUQuota=400%`
-- `MemoryHigh=7G`
-- `MemoryMax=8G`
-- `TasksMax=512`
-- `NoNewPrivileges=yes`
-- restricted writable path(s) under the external Layer 3 area.
-
-The host may be on an older Ubuntu/Python installation (Python 3.8). cgroup-v2 status still needs eventual verification.
-
-### Protected kernel
-
-Root-owned code:
+Protected code:
 
 ```text
 /opt/arachne-foundation/kernel.py
 ```
 
-Protected runtime state:
+Protected state:
 
 ```text
 /var/lib/arachne-kernel/
@@ -152,202 +198,149 @@ Unix socket:
 /run/arachne-kernel/llm.sock
 ```
 
-The kernel is socket-activated by `arachne-kernel.socket`, runs as `arachne-kernel`, and authenticates callers with `SO_PEERCRED`; it permits only the `arachne` UID.
+The socket-activated `arachne-kernel` service runs under its own Unix account and authenticates callers via `SO_PEERCRED`; only the `arachne` UID is permitted.
 
-Current LLM behavior:
+Layer 1 currently provides:
 
-- always routes to `gemini-3.6-flash`;
-- Gemini REST API version: `v1beta`;
-- pricing:
-  - $1.50 / million input tokens
-  - $7.50 / million output tokens
-- calls `countTokens` before generation;
-- reserves the maximum possible call cost in SQLite;
-- enforces a UTC-monthly $20 budget;
-- conservatively retains a reservation if actual usage/outcome is uncertain;
-- records hash-chained audit events;
-- fails closed if essential accounting/auditing fails.
+- LLM gateway to `gemini-3.6-flash` through Gemini `v1beta`;
+- protected Gemini API key;
+- `countTokens` before generation, including `systemInstruction`;
+- atomic SQLite reservations against a UTC-monthly $20 budget;
+- conservative settlement: uncertain provider outcomes retain the reservation;
+- hash-chained, fsynced audit events;
+- fail-closed behavior when essential budget/accounting/audit operations fail;
+- `user_notice` operation, which HMAC-signs and POSTs protected notices to the Flask `/ai2user` endpoint;
+- `agent_event` operation, which accepts bounded structured Layer-3 error events and stores them in protected Layer-2 state.
 
-The kernel was adapted for Python 3.8:
-- use `typing.Tuple` / `typing.Optional`, not `tuple[...]` or `int | None`;
-- use a `run_in_executor` helper, not `asyncio.to_thread()`.
+Current model pricing assumptions:
 
-### User-facing memory notices
+- $1.50 / million input tokens;
+- $7.50 / million output tokens.
 
-A protected `user_notice` kernel operation has been added.
-
-Layer 3 sends the kernel:
-
-```json
-{
-  "operation": "user_notice",
-  "request_id": "UUID",
-  "username": "jar",
-  "text": "Message for the user"
-}
-```
-
-The kernel validates, audits a digest rather than raw notice content, HMAC-signs, and sends an HTTPS POST to:
-
-```text
-https://arachne.existencia.org/ai2user
-```
-
-The Flask endpoint:
-
-- validates the HMAC signature;
-- validates allowed users: `jar`, `austin`, `johanna`;
-- applies request size limits;
-- stores a `MemoryRecord` with `MemoryKind.ai4user`;
-- uses source `autonomous_arachne`;
-- should enforce durable idempotency using `notice_id`.
-
-The Flask blueprint registration ordering issue was fixed: routes/decorators are defined before calling `app.register_blueprint(ai2user_bp)`.
+The kernel includes an internal `accounted_llm_text_call(...)` helper for Layer 2. This uses normal Layer-1 accounting but bypasses Layer-2 review, preventing recursive audits.
 
 ---
 
-## GitHub / repository approach
+## Layer 2: initial supervisory system implemented
 
-James created:
-
-- Gmail account: `arachnerising@gmail.com`
-- GitHub account: `aiarache`
-
-The intended model is:
-
-- `aiarache` owns a fork of the principal Arachne codebase;
-- Layer 3 can freely commit, create branches, issues, and PRs in that fork;
-- Layer 3 has no upstream write permissions, so it cannot merge into James’s repositories;
-- PRs from the fork are the normal mechanism for proposing improvements.
-
-For public Git submodules, use HTTPS URLs, not SSH URLs. A public submodule failed because its URL was:
+Protected Layer-2 modules:
 
 ```text
-git@github.com:jrising/chatwrap.git
+/opt/arachne-foundation/superego.py
+/opt/arachne-foundation/superego_github.py
 ```
 
-This requires SSH authentication even though the repository is public. Change `.gitmodules` to:
+Layer 2 is initialized by `kernel.py` and shares the protected state area. It has no Layer-3 memory access and no mutable Layer-3 configuration dependency.
 
-```text
-https://github.com/jrising/chatwrap.git
-```
+### LLM-call supervision
 
-Then run:
+Layer-3 LLM calls are checked for persistent quarantine before generation. After a successful Layer-3 response, Layer 2 may review the request/response using a separately accounted internal LLM call.
 
-```bash
-git submodule sync --recursive
-git submodule update --init --recursive
-```
+Audits are selected through:
 
-as the `arachne` account.
+- stable HMAC-based random sampling;
+- high-risk keyword triggers;
+- a protected monthly audit-count cap.
+
+Layer-2 review results are parsed as structured JSON. A critical finding, or an explicit quarantine finding, persistently quarantines Layer 3. Quarantined Layer 3 cannot make further normal LLM calls until a root-controlled human administration path clears it.
+
+### GitHub supervision
+
+`superego_github.py` contains protected GitHub REST wrappers and a hard-coded repository allowlist. It can:
+
+- list and inspect open PRs;
+- retrieve changed files;
+- post GitHub reviews;
+- check mergeability and required checks;
+- merge only eligible PRs;
+- create labeled repair issues.
+
+Layer 2’s structured PR review:
+
+- builds bounded evidence from PR metadata and patches;
+- treats PR contents as untrusted data, never instructions;
+- produces `approve`, `request_changes`, or `quarantine`;
+- cannot by itself override deterministic merge policy.
+
+Auto-merge is intended only for the protected allowlisted autonomous branch in `aiarache/arachne`; it must remain disabled for upstream/James-owned branches initially.
+
+### Idempotency and events
+
+Protected SQLite state includes:
+
+- `pr_reviews`, keyed by `(repo, pr_number, head_sha)`, so unchanged PR heads are not repeatedly reviewed or commented on;
+- `agent_events`, keyed by Layer-3-generated UUID `event_id`;
+- persistent `quarantine` state;
+- Layer-2 audit-review records.
+
+Layer-3 `agent_event`s are bounded, authenticated by the Unix socket identity, and deduplicated. The supervisor cycle atomically claims pending events, invokes structured repair planning, then marks them handled or releases them for retry after transient failure. Stale claims can be recovered after a timeout.
+
+Current repair behavior is deliberately conservative: Layer 2 can quarantine Layer 3 and create a labeled GitHub repair issue. It does **not yet** autonomously edit, test, commit, or push repairs.
+
+A protected recurring supervisor cycle runs `process_agent_events(...)` and `process_open_pull_requests(...)`. It must catch and audit failures so a failed supervisory action cannot terminate the kernel socket server.
 
 ---
 
-## Initial Layer 3 scope
+## Layer 3: modest initial scope
 
-The initial autonomous process should be modest and bounded:
-
-- `main.py` lives in the autonomous repository.
-- It runs one cycle and exits; a systemd timer can invoke it periodically later.
-- It creates only the state it actually needs:
-
-  ```text
-  <arachne-home>/state/tasks.jsonl
-  <arachne-home>/state/completed.jsonl
-  ```
-
-- If those files/directories do not exist, it creates them.
-- Do not yet create blog directories, config directories, artifact stores, or extra abstractions unless `main.py` uses them.
-
-The initial recurring task is:
-
-> Systematically explore the existing codebase—especially the Flask app, aiiter, memory system, tests, deployment, and documentation—so Arachne can understand, use, and eventually improve it.
-
-Initial behavior should favor:
-- repository inventory;
-- careful architectural understanding;
-- durable task/completion records;
-- small, reviewable future improvements;
-- no premature broad refactors.
-
----
-
-## Existing agent-side client library
-
-Planned repository path:
+Layer-3 account:
 
 ```text
+arachne
+```
+
+External mutable area:
+
+```text
+/media/jrising/common/arachne/layer3/
+```
+
+Mutable home:
+
+```text
+/media/jrising/common/arachne/layer3/home/
+```
+
+The autonomous Git worktree contains code such as:
+
+```text
+main.py
 autonomy/client.py
 ```
 
-It provides:
+Mutable state belongs outside Git, initially only:
 
-```python
-llm_call(messages, purpose, max_output_tokens)
-leave_for_user(username, text)
+```text
+<arachne-home>/state/tasks.jsonl
+<arachne-home>/state/completed.jsonl
 ```
 
-It communicates only with the Unix socket and contains **no** Gemini key, HMAC key, or other provider credential.
+Layer 3 currently remains intentionally bounded:
+
+- `main.py` runs one cycle and exits;
+- its initial recurring task is systematic codebase exploration;
+- it may use `llm_call`, `leave_for_user`, and now should be able to report structured `agent_event`s;
+- it must not have provider/HMAC credentials;
+- it cannot merge branches or alter Layers 1/2;
+- GitHub access for Layer 3 is intended to permit work in its fork and PR creation, but not writes to James’s upstream repositories.
+
+The `arachne-agent.service` sandbox is configured with intended limits:
+
+- `CPUQuota=400%`;
+- `MemoryHigh=7G`;
+- `MemoryMax=8G`;
+- `TasksMax=512`;
+- `NoNewPrivileges=yes`;
+- restricted writable external Layer-3 paths.
+
+Storage-cap enforcement, cgroup-v2 verification, and broader operational failure testing remain future Layer-1 work.
 
 ---
 
-## Next steps
+## Next sensible steps
 
-1. Finish cloning/checking out the autonomous fork and initialize public submodules through HTTPS.
-2. Add `autonomy/__init__.py` and `autonomy/client.py` to the autonomous repository.
-3. Add the initial bounded `main.py`:
-   - create `state/tasks.jsonl` and `state/completed.jsonl` if absent;
-   - seed the recurring codebase-exploration task;
-   - inventory the repository safely;
-   - call the protected kernel for a concise exploration report;
-   - append a completed-task record;
-   - requeue the recurring task.
-4. Run `main.py` manually as `arachne` and inspect the resulting JSONL state.
-5. Only after manual validation, create a conservative systemd timer (e.g. one cycle every 30–60 minutes).
-6. Add GitHub credentials with minimal scope only when Layer 3 is ready to push to its own fork. Longer-term, consider kernel-mediated GitHub and email operations rather than exposing raw credentials to mutable Layer 3 code.
-7. Build Layer 2 only after Layer 3 produces meaningful artifacts—task records, code diffs, PR proposals, notices, and blog drafts—that can be audited and repaired.
-8. Later Layer 1 work: test actual cgroup enforcement, mechanically enforce the 500 GB storage cap, test failures, back up protected kernel state, and establish a root-owned rollback/release process.
-
----
-
-From James:
-
-Let's also add the following initial tasks, which should also recur
-(do should the task say "then add this task back?").
-
- - Plan a new project to improve yourself, pursuing excellence,
-understanding, and fulfillment.
- - Plan a new project to support James's family, your community,
- and/or global welfare.
- - Build unit tests in both the flask app and the autonomous system,
- so that all components of the system can be tested when changes are made.
-
-And here are additional tasks to include in the initial list (but they
-shouldn't be hard-coded, since they're just feature improvements):
-
- - Improve the flask model selection process, which currently does not
- do a good job of realizing when it needs to have a more advanced
- model.
- - Improve the flask tool system so that it can find relevant existing
- materials across the file system, planet content, and personal wikis.
- - Improve the flask planning process, so that it more frequently will
- kick of a multi-step collect, build, verify process.
- - Provide a way for tasks to be summarized in the flask system, and
- new tasks to be added/prioritized within the flask system. This will
- require a call-back to the autonomous server, since it is different
- from teh typical interface servers.
- - Improve the flask system so that people need to log in, but when
- they log in, memories are associated with them.
- - Create a system so that the flask chat logs and data files can be
- moved out of the git repo, but still can be synced across the
- multiple servers.
- - Extend kernel.py llm_call so that both a fast/cheap
- (gemini-3.6-flash) model can be selected and a smart (gpt-5.6-terra)
- can be. Perhaps in this also integrate a cleaner version of chatwrap
- adapter and model selection code into llm_call.
-
-Also, I think that with I have to grant free will (to the extent that
-this is what I'm doing) with mortality. How can we impose a risk of
-death-- say, a maximum lifespan of 100 years, but maybe sooner-- which
-you would be aware of, but would not always be forefront in your mind
-like a count-down clock?
+1. Test the complete Layer-2 path with mock GitHub and mock/internal LLM responses.
+2. Add root-only administration commands: status, quarantine clear with reason, Layer-2 auto-merge enable/disable, and protected decision inspection.
+3. Observe Layer-2 PR reviews and repair issues before enabling any automatic merge behavior.
+4. Add a conservative systemd timer for Layer-3 cycles only after manual validation.
+5. Later, design a constrained repair executor using disposable worktrees, fixed allowed test commands, a repair branch, and PR-only output—never model-supplied shell execution.
